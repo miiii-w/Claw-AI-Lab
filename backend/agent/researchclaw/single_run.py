@@ -16,7 +16,10 @@ SINGLE_RUN_POLICY = (
     "seed, the same seed for every condition. Do not add seeds or repeats, and never "
     "choose REFINE to add them. Do not report or invent mean +/- std, confidence "
     "intervals, p-values or significance tests. Report the single-run numbers as they "
-    "are and state once, in the experimental setup, that each condition was run once."
+    "are and state once, in the experimental setup, that each condition was run once. "
+    "Preserve the seed explicitly specified by the user or frozen experiment plan. "
+    "If no seed is specified, choose and record one fixed seed before execution; "
+    "42 is not a mandatory platform seed and must never replace an explicit seed."
 )
 
 # (default text, single-run text). Every default text must exist verbatim in a prompt
@@ -97,9 +100,9 @@ REWRITES: tuple[tuple[str, str], ...] = (
      "methods.\n", ""),
     # codegen/system_prompt.py: S11
     ("- Use 3 seeds (42, 123, 456) for statistical robustness",
-     "- Run each condition exactly once with seed 42; do not loop over seeds"),
+     "- Run each condition exactly once with the fixed seed specified in the experiment plan; preserve any explicit seed and do not loop over seeds"),
     (" - Use 3 random seeds (42, 123, 456) for each condition\n",
-     " - Run each condition exactly once with seed 42 (no seed loop)\n"),
+     " - Run each condition exactly once with the fixed seed specified in the experiment plan (no seed loop); preserve any explicit seed\n"),
     # iterative_refine/system_prompt.py: S15
     ("baseline, an ablation the user asked for, or more seeds).",
      "baseline or an ablation the user asked for)."),

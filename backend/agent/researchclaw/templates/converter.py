@@ -1374,8 +1374,8 @@ def _convert_inline(text: str) -> str:
     # (e.g., roijers2017multiobjective, abels2019dynamic)
     _CITE_KEY_PAT = r"[a-zA-Z][a-zA-Z0-9_-]*\d{4}[a-zA-Z0-9_]*"
     text = re.sub(
-        rf"\[({_CITE_KEY_PAT}(?:\s*,\s*{_CITE_KEY_PAT})*)\]",
-        r"\\cite{\1}",
+        rf"\[({_CITE_KEY_PAT}(?:\s*[,;]\s*{_CITE_KEY_PAT})*)\]",
+        lambda m: "\\cite{" + re.sub(r"\s*;\s*", ",", m.group(1)) + "}",
         text,
     )
 

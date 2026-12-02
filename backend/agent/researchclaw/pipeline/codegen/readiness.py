@@ -26,6 +26,7 @@ def _has_training_entrypoint(files: dict[str, str]) -> bool:
     sources: dict[str, dict[str, tuple[str, str]]] = {}
     modules: dict[str, ast.Module] = {}
     owner: dict[int, str] = {}
+    method_definers: dict[str, list[ast.AST]] = {}
     for name, source in files.items():
         if not name.endswith('.py'):
             continue
@@ -42,6 +43,11 @@ def _has_training_entrypoint(files: dict[str, str]) -> bool:
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 defs[n.name] = n
                 owner[id(n)] = name
+            elif isinstance(n, ast.ClassDef):
+                for method in n.body:
+                    if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        method_definers.setdefault(method.name, []).append(method)
+                        owner[id(method)] = name
             elif isinstance(n, ast.ImportFrom):
                 base = package
                 for _ in range(max(n.level - 1, 0)):
@@ -76,6 +82,7 @@ def _has_training_entrypoint(files: dict[str, str]) -> bool:
             self.module = module
             self.imports = dict(imports[module])
             self.names: set[str] = set()
+            self.methods: set[str] = set()
             self.training = False
 
         def visit_ImportFrom(self, node):
@@ -97,6 +104,7 @@ def _has_training_entrypoint(files: dict[str, str]) -> bool:
                 if re.search(r'(?:^|\.)(?:train(?:ing|er|_[a-z0-9_]+)?)(?:$|\.)', origin) and node.func.id not in functions[self.module]:
                     self.training = True
             elif isinstance(node.func, ast.Attribute):
+                self.methods.add(node.func.attr)
                 if node.func.attr in ('step', 'fit', 'train_one_epoch'):
                     self.training = True
                 elif isinstance(node.func.value, ast.Name):
@@ -123,6 +131,13 @@ def _has_training_entrypoint(files: dict[str, str]) -> bool:
         if calls.training:
             return True
         pending.extend(n for n in (resolve(calls.module, name) for name in calls.names) if n is not None)
+        # Follow an unambiguous local method body instead of accepting its name
+        # as proof of training. Unused classes and metadata-only methods remain
+        # insufficient; a reachable body still needs an actual update API.
+        for method_name in calls.methods:
+            candidates = method_definers.get(method_name, [])
+            if len(candidates) == 1:
+                pending.append(candidates[0])
     return False
 
 

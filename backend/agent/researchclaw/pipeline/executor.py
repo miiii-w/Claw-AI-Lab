@@ -5605,6 +5605,16 @@ def _verified_execution_audit(run_dir: Path) -> dict[str, Any]:
         refine_log = {}
 
     candidates: list[Path] = []
+    # Prefer the adopted receipt; later failed resume attempts are historical evidence.
+    try:
+        from researchclaw.training.verified_run import file_hash
+        receipt = json.loads((run_dir / "stage-14/runs/verified_run_receipt.json").read_text(encoding="utf-8"))
+        adopted_report = Path(receipt["report_path"]).resolve()
+        if (adopted_report.is_relative_to((run_dir / "stage-14").resolve())
+                and file_hash(adopted_report) == receipt["report_sha256"]):
+            candidates.append(adopted_report)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     if refine_log.get("adopted", True):
         candidates += _newest_stage_files(run_dir, "stage-15*/verified_execution/execution_report.json")
     candidates += _newest_stage_files(run_dir, "stage-14*/runs/attempt-*/execution_report.json")
@@ -5617,10 +5627,13 @@ def _verified_execution_audit(run_dir: Path) -> dict[str, Any]:
 
     audit: dict[str, Any] = {
         "source": report_path.relative_to(run_dir).as_posix(),
-        "verified_by": "platform run_experiment (re-executed main.py under supervision)",
+        "verified_by": (
+            "platform CPU reconciliation of completed artifacts; no new training or inference"
+            if report.get("verification_mode") == "completed_artifact_reconciliation_no_training_or_inference"
+            else "platform run_experiment (re-executed main.py under supervision)"),
     }
     for key in ("success", "returncode", "elapsed_sec", "gpu_id", "source_sha256", "results_sha256", "errors",
-                "resumed_completed_run"):
+                "resumed_completed_run", "verification_mode", "original_failed_report", "original_errors", "artifact_audit"):
         if key in report:
             audit[key] = report[key]
     training = report.get("training")

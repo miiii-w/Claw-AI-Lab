@@ -108,6 +108,12 @@ class ExperimentRunRuntime:
             )
         session.log("INIT", f"Experiment dir: {experiment_dir}")
 
+        # Explicitly reviewed completion recovery reuses unchanged scientific artifacts.
+        from researchclaw.training.completed_recovery import try_recover
+        recovered = try_recover(stage_dir, run_dir, experiment_dir, config, session)
+        if recovered is not None:
+            return recovered
+
         # Select GPU
         gpu_id = os.environ.get("CUDA_VISIBLE_DEVICES", "")
         session.log("INIT", f"GPU: {gpu_id}")

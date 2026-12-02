@@ -2,9 +2,10 @@
 
 A model that diverged or collapsed still produces a finite metric (e.g. F1 with
 zero_division=1 on an all-background prediction), so the metric alone cannot show
-that the model output is meaningful. This check reads the prediction files
-themselves: per directory and file type, the outputs must not all be identical or
-all constant (blank masks, a single predicted class).
+that the model output is meaningful. This check reads prediction artifacts directly. Untraceable constant outputs
+and blank array masks remain rejected. Identity-mapped binary VLM records with
+matching raw outputs retain constant predictions as explicit scientific warnings;
+real training is independently enforced by the execution observer.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import json
 from pathlib import Path
 
 ARRAY_SUFFIXES = {".npy", ".npz", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
-TABLE_SUFFIXES = {".json", ".csv"}
+TABLE_SUFFIXES = {".json", ".csv", ".jsonl"}
 MAX_FILES_PER_GROUP = 500
 
 
@@ -44,20 +45,57 @@ def _load_array(path: Path):
         return np.asarray(image)
 
 
+def _binary_raw_matches(row):
+    namespace=row.get('cache_namespace')
+    if not isinstance(namespace,str) or len(namespace)!=64 or any(c not in '0123456789abcdef' for c in namespace):
+        return False
+    calls=row.get('calls')
+    if isinstance(calls,list) and calls:
+        if not all(isinstance(call,dict) and _binary_raw_matches(call) and call.get('cache_namespace')==namespace for call in calls):
+            return False
+        return row.get('pred')==[call['pred'][0] if call.get('pred') is not None and len(call['pred'])==1 else None for call in calls]
+    if not isinstance(row.get('raw'),str) or not row['raw'].strip() or not row.get('generation_call_id'):
+        return False
+    # A genuine model parsing failure is retained and scored, never replaced.
+    if row.get('pred') is None:return True
+    text=row['raw'].strip()
+    if text.startswith('```') and text.endswith('```'):
+        text=text.split('\n',1)[-1].rsplit('```',1)[0].strip()
+    try:value=json.loads(text)
+    except ValueError:return False
+    return isinstance(value,list) and all(type(v) is int and v in (0,1) for v in value) and value==row['pred']
+
+
+def _table_payload(path: Path):
+    if path.suffix.lower()=='.csv':
+        with path.open(newline='',encoding='utf-8') as handle:rows=list(csv.DictReader(handle))
+        columns=[name for name in (rows[0] if rows else {}) if name and 'pred' in name.lower()]
+        return ([row[columns[0]] for row in rows],None) if columns else (None,None)
+    if path.suffix.lower()=='.jsonl':
+        rows=[json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+    else:
+        rows=json.loads(path.read_text(encoding='utf-8'))
+        if isinstance(rows,dict):
+            columns=[key for key in rows if 'pred' in str(key).lower()]
+            rows=rows[columns[0]] if columns else None
+    if not isinstance(rows,list):return None,None
+    if not rows:return [],None
+    if all(isinstance(row,dict) for row in rows):
+        candidates=('pred','prediction','predictions','y_pred','pred_label','pred_labels','query_pred')
+        column=next((name for name in candidates if all(name in row for row in rows)),None)
+        # Cache envelopes and metadata are not prediction tables.
+        if column is None:return None,None
+        values=[json.dumps(row[column],sort_keys=True,allow_nan=False) for row in rows]
+        ids=[row.get('key',row.get('sample_id')) for row in rows]
+        trace=(all(isinstance(value,str) and value for value in ids) and len(set(ids))==len(ids)
+               and all(_binary_raw_matches(row) for row in rows))
+        return values,{'kind':'identity-mapped raw binary VLM outputs','rows':len(rows)} if trace else None
+    return [json.dumps(row,sort_keys=True,allow_nan=False) for row in rows],None
+
+
 def _table_values(path: Path) -> list | None:
-    """Prediction values of a JSON/CSV table, or None when no prediction column is recognisable."""
-    if path.suffix.lower() == ".csv":
-        with path.open(newline="", encoding="utf-8") as handle:
-            rows = list(csv.DictReader(handle))
-        columns = [name for name in (rows[0] if rows else {}) if name and "pred" in name.lower()]
-        return [row[columns[0]] for row in rows] if columns else None
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(data, dict):
-        keys = [key for key in data if "pred" in str(key).lower()]
-        data = data[keys[0]] if keys else None
-    if not isinstance(data, list):
-        return None
-    return [json.dumps(item, sort_keys=True) for item in data]
+    """Prediction column of a JSON, JSONL or CSV table; ignore cache envelopes."""
+    return _table_payload(path)[0]
 
 
 def check_predictions(outputs_dir: Path, since: float = 0.0) -> dict:
@@ -73,14 +111,14 @@ def check_predictions(outputs_dir: Path, since: float = 0.0) -> dict:
                     and _is_prediction(path.relative_to(outputs_dir)) and path.stat().st_mtime >= since):
                 groups.setdefault((path.parent, suffix), []).append(path)
 
-    report = {"groups": [], "degenerate": [], "unreadable": []}
+    report = {"groups": [], "degenerate": [], "unreadable": [], "warnings": []}
     for (folder, suffix), paths in sorted(groups.items()):
         relative = (folder.relative_to(outputs_dir.parent) / f"*{suffix}").as_posix()
         entry = {"path": relative, "files": len(paths)}
         if suffix in TABLE_SUFFIXES:
             for path in paths:
                 try:
-                    values = _table_values(path)
+                    values, provenance = _table_payload(path)
                 except (OSError, ValueError, UnicodeDecodeError) as exc:
                     report["unreadable"].append({"path": path.as_posix(), "error": str(exc)[:200]})
                     continue
@@ -90,8 +128,13 @@ def check_predictions(outputs_dir: Path, since: float = 0.0) -> dict:
                         "distinct": len(set(values))}
                 item["degenerate"] = len(values) == 0 or (len(values) > 1 and item["distinct"] == 1)
                 report["groups"].append(item)
+                if provenance is not None:item['model_output_provenance']=provenance
                 if item["degenerate"]:
-                    report["degenerate"].append(item["path"])
+                    if provenance is None:
+                        report["degenerate"].append(item["path"])
+                    else:
+                        report['warnings'].append({'path':item['path'],
+                          'reason':'Constant classification outputs backed by raw model records: retain as a scientific negative/collapse warning, not fabricated execution.'})
             continue
         digests, constant, checked = set(), 0, 0
         for path in paths[:MAX_FILES_PER_GROUP]:

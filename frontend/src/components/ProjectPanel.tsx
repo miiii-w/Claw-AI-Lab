@@ -2,6 +2,12 @@ import { useRef, useState } from 'react';
 import type { ProjectInfo, Artifact } from '../types';
 import { useLocale } from '../i18n';
 
+const REMOTE_SNAPSHOT_PREFIX = '[Remote snapshot]\n';
+
+function isSnapshotCard(project: ProjectInfo): boolean {
+  return !project.configPath && Boolean(project.intervention?.startsWith(REMOTE_SNAPSHOT_PREFIX));
+}
+
 const STATUS_ICONS: Record<string, { color: string; icon: string }> = {
   running:     { color: '#22c55e', icon: '▶' },
   queued:      { color: '#f59e0b', icon: '⏳' },
@@ -10,6 +16,7 @@ const STATUS_ICONS: Record<string, { color: string; icon: string }> = {
   interrupted: { color: '#ef4444', icon: '⏸' },
   needs_revision: { color: '#f59e0b', icon: '⏸' },
   new:         { color: '#94a3b8', icon: '○' },
+  remote_snapshot: { color: '#64748b', icon: '↗' },
 };
 
 type SubmitMode = 'lab' | 'reproduce';
@@ -161,9 +168,10 @@ export default function ProjectPanel({ projects, connected, selectedProjectId, a
     return (o[a.status] ?? 5) - (o[b.status] ?? 5);
   });
 
-  const running = projects.filter(p => p.status === 'running').length;
-  const interrupted = projects.filter(p => p.status === 'interrupted').length;
-  const needsRevision = projects.filter(p => p.status === 'needs_revision').length;
+  const localProjects = projects.filter(p => !isSnapshotCard(p));
+  const running = localProjects.filter(p => p.status === 'running').length;
+  const interrupted = localProjects.filter(p => p.status === 'interrupted').length;
+  const needsRevision = localProjects.filter(p => p.status === 'needs_revision').length;
 
   const goLabel = t('project.go_submit');
 
@@ -412,8 +420,13 @@ export default function ProjectPanel({ projects, connected, selectedProjectId, a
           ) : (
             <div className="project-list-inner">
               {sorted.map(proj => {
-                const cfg = STATUS_ICONS[proj.status] || STATUS_ICONS.new;
-                const statusLabel = t(`project.status.${proj.status}`);
+                const isRemoteSnapshot = isSnapshotCard(proj);
+                const displayStatus = isRemoteSnapshot ? 'remote_snapshot' : proj.status;
+                const cfg = STATUS_ICONS[displayStatus] || STATUS_ICONS.new;
+                const statusLabel = isRemoteSnapshot
+                  ? (locale === 'zh' ? '远程快照' : 'Remote snapshot')
+                  : t(`project.status.${displayStatus}`);
+                const detail = isRemoteSnapshot ? proj.intervention?.slice(REMOTE_SNAPSHOT_PREFIX.length) : proj.intervention;
                 const fs = proj.firstStage || 1;
                 const completedCount = proj.lastCompletedStage >= fs ? proj.lastCompletedStage - fs + 1 : 0;
                 const pct = proj.totalStages > 0
@@ -426,23 +439,23 @@ export default function ProjectPanel({ projects, connected, selectedProjectId, a
                 return (
                   <div
                     key={proj.projectId}
-                    className={`project-card project-${proj.status}${isSelected ? ' selected' : ''}${isExpanded ? ' expanded' : ''}`}
+                    className={`project-card project-${displayStatus}${isSelected ? ' selected' : ''}${isExpanded ? ' expanded' : ''}`}
                   >
                     <div className="project-summary" onClick={(e) => { onSelect(proj.projectId); toggleExpand(proj.projectId, e); }}>
                       <span className="project-status-dot" style={{ background: cfg.color }} title={statusLabel}>{cfg.icon}</span>
                       <span className="project-summary-name" title={proj.topic || proj.projectId}>
                         {proj.topic || proj.projectId}
                       </span>
-                      <span className="project-summary-progress">{pct}%</span>
+                      <span className="project-summary-progress">{isRemoteSnapshot ? (locale === 'zh' ? '查看详情' : 'Details') : `${pct}%`}</span>
                       {arts.length > 0 && <span className="project-summary-arts">📦{arts.length}</span>}
-                      {proj.intervention && <span className="project-intervention-icon" title={t('project.intervention_needed')}>⚠</span>}
+                      {detail && !isRemoteSnapshot && <span className="project-intervention-icon" title={t('project.intervention_needed')}>⚠</span>}
                       <span className={`project-expand-arrow${isExpanded ? ' open' : ''}`}>▸</span>
                     </div>
 
                     {/* Mini progress bar */}
-                    <div className="project-mini-bar" onClick={(e) => toggleExpand(proj.projectId, e)}>
+                    {!isRemoteSnapshot && <div className="project-mini-bar" onClick={(e) => toggleExpand(proj.projectId, e)}>
                       <div className="project-mini-fill" style={{ width: `${pct}%`, background: cfg.color }} />
-                    </div>
+                    </div>}
 
                     {isExpanded && (
                       <div className="project-detail">
@@ -454,7 +467,7 @@ export default function ProjectPanel({ projects, connected, selectedProjectId, a
                         </div>
 
                         <div className="project-detail-stage">
-                          {completedCount}/{proj.totalStages} {t('project.stages_label')}
+                          {isRemoteSnapshot ? (locale === 'zh' ? '远程流水线检查点 ' : 'Remote checkpoint ') : ''}{completedCount}/{proj.totalStages} {t('project.stages_label')}
                           {proj.lastCompletedStage > 0 && (
                             <> · {stageName(proj.lastCompletedStage, t)}
                               {completedCount < proj.totalStages && (
@@ -472,15 +485,15 @@ export default function ProjectPanel({ projects, connected, selectedProjectId, a
 
                         {/* Artifacts by repo — hidden for now */}
 
-                        {proj.intervention && (
-                          <div className="project-intervention-box">
-                            <div className="project-intervention-title">⚠ {t('project.intervention_needed')}</div>
-                            <pre className="project-intervention-detail">{proj.intervention}</pre>
+                        {detail && (
+                          <div className={isRemoteSnapshot ? 'project-detail-stage' : 'project-intervention-box'}>
+                            {!isRemoteSnapshot && <div className="project-intervention-title">⚠ {t('project.intervention_needed')}</div>}
+                            <pre className="project-intervention-detail">{detail}</pre>
                           </div>
                         )}
 
                         {/* Actions */}
-                        <div className="project-detail-actions">
+                        {!isRemoteSnapshot && <div className="project-detail-actions">
                           {proj.status === 'interrupted' && connected && (
                             <button className="project-resume-btn" onClick={(e) => { e.stopPropagation(); onResume(proj.projectId); }}>
                               {t('project.resume')}
@@ -513,7 +526,7 @@ export default function ProjectPanel({ projects, connected, selectedProjectId, a
                           >
                             {t('project.delete')}
                           </button>
-                        </div>
+                        </div>}
                       </div>
                     )}
                   </div>
