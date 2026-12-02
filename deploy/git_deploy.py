@@ -220,7 +220,7 @@ def deploy(root: Path, *, check_only: bool = False, with_frontend: bool = False)
         changed = git(root, "diff", "--name-only", before, target).splitlines()
         frontend_changed = needs_frontend_build(changed, with_frontend)
         timestamp = time.strftime("%Y%m%d-%H%M%S")
-        backup = root.parent.parent / "backups/claw-ai-lab" / ("git-deploy-" + timestamp)
+        backup = root / ".deploy-backups" / ("git-deploy-" + timestamp)
         backup.mkdir(parents=True, mode=0o700)
         validate_candidate(root, target, backup / "candidate")
         if frontend_changed:
